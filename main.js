@@ -289,17 +289,20 @@ function videoResource(item) {
     size: selected.size, headers: requestHeaders()}];
   if (audio) tracks.push({id: "audio", role: "audio", executor: "http-file", url: audio.url,
     mime: "audio/mp4", extension: ".m4a", size: audio.size, headers: requestHeaders()});
+  var canPreview = !selected.split || !!audio;
   var resource = {
     groupKey: "douyin:" + awemeId + ":video", kind: "media.video",
     title: baseTitle(item), coverUrl: mediaUrl(video.cover || video.origin_cover || video.originCover),
     tracks: tracks, requiredTracks: selected.split ? ["video", "audio"] : ["video"],
-    capabilities: selected.split ? ["download", "open", "copy"] : ["download", "preview", "open", "copy"],
+    capabilities: canPreview ? ["download", "preview", "open", "copy"] : ["download", "open", "copy"],
     metadata: {platform: "douyin", awemeId: awemeId, author: authorName(item), "douyin.separateAV": selected.split},
     source: source(awemeId)
   };
-  // The host's ordinary video preview plays one track; do not advertise a
-  // misleading silent preview for a two-input download.
-  if (!selected.split) resource.preview = {renderer: "video", mode: "range-proxy", mime: "video/mp4", trackId: "video"};
+  // The preview IDs name direct inputs, not the muxed download output.
+  if (canPreview) {
+    resource.preview = {renderer: "video", mode: "range-proxy", mime: "video/mp4", trackId: "video"};
+    if (audio) resource.preview.audioTrackId = "audio";
+  }
   return [resource];
 }
 
@@ -327,7 +330,7 @@ function pageWorkId(url) {
 }
 
 function queryId(url, name) {
-  var match = new RegExp("[?&]" + name + "=(\\d{1,24})(?:&|#|$)").exec(String(url || ""));
+  var match = new RegExp("[?&]" + name + "=(\\d{1,24})(?:&|$)").exec(String(url || "").split("#")[0]);
   return match ? match[1] : "";
 }
 
@@ -345,21 +348,23 @@ function claimedMedia(observation, api) {
   var type = String(response.contentType || "").split(";")[0].trim().toLowerCase();
   if (!/^(?:video\/|audio\/|image\/)/.test(type) && type !== "application/octet-stream") return false;
   if (api && api.correlate && (api.correlate.find(request.url) || []).length) return true;
-  // Claim web-player preloads/ranges even if they arrive before metadata, but
-  // only in this site's page context with a live plugin bridge. Other sites
-  // sharing the CDN, failed injection, unknown MIME and errors retain fallback.
   var referrer = header(request, "referer");
-  if (!webPage(referrer) || !api || !api.page) return false;
-  var sessions = api.page.sessions() || [];
-  if (!sessions.some(function (s) {
-    return s.scriptId === "current-work" && webPage(s.pageUrl) && (api.correlate.find(pageMarker(s.pageSessionId)) || []).length > 0;
-  })) return false;
+  if (!webPage(referrer)) return false;
   var mediaHost = /^https?:\/\/[^/]+\.douyinvod\.com(?::(?:80|443))?\//i.test(request.url);
   var pictureHost = /^https?:\/\/[^/]+\.douyinpic\.com(?::(?:80|443))?\//i.test(request.url);
   var musicHost = /^https?:\/\/[^/]+\.douyinstatic\.com(?::(?:80|443))?\//i.test(request.url);
   var playAPI = /^https:\/\/(?:www|www-hj)\.douyin\.com(?::443)?\/aweme\/v1\/play\//i.test(request.url);
-  return ((mediaHost || playAPI) && /^(?:video\/|audio\/|application\/octet-stream$)/.test(type)) ||
+  var playerMedia = ((mediaHost || playAPI) && /^(?:video\/|audio\/|application\/octet-stream$)/.test(type)) ||
     (pictureHost && /^(?:image\/|video\/)/.test(type)) || (musicHost && /^audio\//.test(type));
+  if (!playerMedia) return false;
+  // Chrome sends only the origin for cross-site CDN requests. These can
+  // precede page-ready or come from an already open tab after plugin reload.
+  // In viewed mode let the work metadata, not the raw CDN URL, publish it.
+  if ((observation.settings || {}).captureScope !== "all" && !pageWorkId(referrer)) return true;
+  if (!api || !api.page || !api.correlate) return false;
+  return (api.page.sessions() || []).some(function (s) {
+    return s.scriptId === "current-work" && webPage(s.pageUrl) && (api.correlate.find(pageMarker(s.pageSessionId)) || []).length > 0;
+  });
 }
 
 function registerResources(resources, api) {
@@ -396,6 +401,17 @@ function onObservation(observation, api) {
   // opaque/encrypted envelopes and error responses. Do not pretend to decode it.
   if (isAPI) result.handled = true;
   var settings = observation.settings || {};
+  // Detail calls are also prefetched. Only fall back to the API when the
+  // referring work agrees. For missing or stale Referers the page decides.
+  var target = isHTML ? pageWorkId(request.url) : "";
+  if (isAPI && /\/aweme\/detail\/(?:[?#]|$)/.test(request.url)) {
+    var requested = queryId(request.url, "aweme_id");
+    if (requested === pageWorkId(header(request, "referer"))) target = requested;
+  }
+  if (settings.captureScope !== "all" && !target) {
+    result.resources = [];
+    return result;
+  }
   if (response.statusCode !== 200 || typeof response.body !== "string" || !response.body || response.truncated || response.body.length > 16777216) return result;
   var payload;
   try {
@@ -405,10 +421,6 @@ function onObservation(observation, api) {
       payload = JSON.parse(decodeURIComponent(script[2]));
     } else payload = JSON.parse(response.body.replace(/^\uFEFF/, ""));
   } catch (_) { return result; }
-  // SPA navigation can send the PREVIOUS page as Referer. It must not override
-  // a detail request's explicit ID, nor identify an active work in a feed.
-  var target = isHTML ? pageWorkId(request.url) : "";
-  if (isAPI && /\/aweme\/detail\/(?:[?#]|$)/.test(request.url || "")) target = queryId(request.url, "aweme_id");
   var resources = [];
   collectAwemes(payload).forEach(function (item) {
     if (settings.captureScope === "all" || (target && workId(item) === target)) resources = resources.concat(itemResources(item, settings));
@@ -425,10 +437,19 @@ function onPageMessage(message, context, api) {
   if (message.type === "page-ready") {
     api.correlate.register({groupKey: "douyin:page:" + context.pageSessionId, trackId: "page", role: "page",
       aliases: [pageMarker(context.pageSessionId)]});
-    return {ok: true};
+    return {ok: true, data: {captureAll: (context.settings || {}).captureScope === "all"}};
   }
   if (message.type !== "current-work" || !webPage(message.pageUrl) ||
       !workId(message.item) || workId(message.item) !== message.activeId) return {ok: false, error: "Invalid current work"};
+  // Only a current-work message from the home player can identify a
+  // recommendation. An API response or Referer alone cannot select a slide.
+  // The proxy keeps the CONNECT port in the session origin. Chrome omits
+  // the default HTTPS port from location.origin in the page message.
+  var recommended = message.feed === "recommend" &&
+    message.pageUrl.replace(/:443\/$/, "/") === context.origin.replace(/:443$/, "") + "/";
+  if ((context.settings || {}).captureScope !== "all" && !recommended && !pageWorkId(message.pageUrl)) {
+    return {ok: true, data: {accepted: false}};
+  }
   // The page message is untrusted. The bounded extractors only retain media,
   // a public work ID and display metadata, never account/session objects.
   var resources = itemResources(message.item, context.settings || {});

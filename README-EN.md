@@ -7,7 +7,8 @@ A Douyin video and image-post plugin for [res-downloader](https://github.com/put
 ## Features
 
 - Supports featured and recommended feeds, individual videos, and image posts.
-- Captures the current post by default, continues as you scroll, and merges duplicate entries.
+- In Featured, capture starts when you open a post, continues as you scroll between posts, and stops when you close the post.
+- Recommended captures the currently playing post as soon as you enter the feed. Scroll to capture the next post. No click is needed, and preloaded posts stay out of the results until they come into view.
 - Prefers the quality played on the page and supports both complete videos and merged video/audio downloads.
 - Stores image posts as expandable collections, with optional background music.
 
@@ -17,16 +18,16 @@ Once published, the plugin can be installed from Plugin Management in `res-downl
 
 ## Settings
 
-- **Capture scope**: Defaults to **Viewed works**. **All API works** also captures recommended and preloaded posts.
+- **Capture scope** defaults to **Viewed works**. **All API works** also captures preloaded posts returned by the API.
 - **Include image-post audio**: Enabled by default. Adds background music as a separate collection item without affecting video audio tracks.
 
 ## Notes
 
-- Merging video and audio requires FFmpeg 6.0 or later. Separate tracks must be downloaded and merged before playback; complete MP4 files support previews.
+- Complete MP4 files support direct preview. On app versions with split-track preview, video and audio play together once both tracks are available. If the audio fails to load, the video can still play silently. Merging tracks for download requires FFmpeg 6.0 or later.
 - Live recording is not supported. Complete any login or verification required by the site in your browser first.
 - If a resource is incomplete, let playback continue. If its URL expires or a download fails, reopen the post to capture it again and check that browser and download proxy traffic use the same outbound network route.
-- If the page script fails to load or the site changes, continuous capture may stop working. Refresh the page, or disable the plugin if necessary to restore generic capture.
-- Some preloaded posts may still be captured. Duplicate entries created before an upgrade need to be removed manually.
+- Viewed works filters raw video, audio and image requests from Featured and Recommended. Browsers sometimes send only the Douyin home address as the referrer. If the page script fails to load, even an opened post may be missed. Refresh the page or disable the plugin to restore generic capture.
+- If playback starts but the post is missing, open its standalone page. Remove any duplicate entries from earlier versions manually.
 
 ## Development and Validation
 

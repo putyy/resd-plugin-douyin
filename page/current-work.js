@@ -249,22 +249,32 @@
     return null;
   }
 
-  var loadedRender = false;
-  function current() {
-    if (!/^\/(?:$|jingxuan\/?$|(?:video|note)\/\d+\/?$)/.test(location.pathname)) return null;
-    var active = Array.from(document.querySelectorAll('[data-e2e="feed-active-video"]'));
+  var loadedRender = false, captureAll = false, confirmedModal = "";
+  function current(detailId, modalId, recommended) {
+    // Recommended keeps the same URL across slides. Only the active
+    // slideshow can identify the current work, never its prefetched siblings.
+    var selector = '[data-e2e="feed-active-video"]';
+    if (recommended) selector = '.recommend-slidelist[data-active="true"] ' + selector;
+    var active = Array.from(document.querySelectorAll(selector));
     // During the transition both old and new cards can remain mounted. Pick
     // the visible playing card; do not trust DOM order or a lagging URL alone.
     function visible(element) {
       var r = element.getBoundingClientRect();
+      if (recommended && (r.top > window.innerHeight / 2 || r.bottom <= window.innerHeight / 2)) return false;
       return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
+    }
+    // The list player can remain visible while the modal mounts. Wait for
+    // its own card before following swipes that may outrun the URL update.
+    if (modalId && !confirmedModal && !captureAll) {
+      active = active.filter(function (e) { return e.getAttribute("data-e2e-vid") === modalId; });
     }
     var element = active.find(function (e) { var v = e.querySelector("video"); return visible(e) && v && !v.paused; }) ||
       active.find(visible);
     var id = element && element.getAttribute("data-e2e-vid");
+    if (recommended && !id) return null;
+    if (modalId && id === modalId) confirmedModal = modalId;
     if (!id) {
-      var match = /^\/(?:video|note)\/(\d+)/.exec(location.pathname);
-      id = match ? match[1] : new URL(location.href).searchParams.get("modal_id");
+      id = detailId || modalId;
       element = document.querySelector('[data-e2e="player-container"]');
     }
     if (!id || !/^\d{1,24}$/.test(id)) return null;
@@ -281,16 +291,30 @@
     var currentSrc = player && player.readyState >= 2 && !player.error ? player.currentSrc : "";
     var item = fromReact(element, id) || cache.get(id);
     if (item) remember(item);
-    return cache.has(id) ? compact(cache.get(id), currentSrc) : null;
+    var cached = cache.get(id);
+    if (!cached) return null;
+    if (recommended && cached.video && (!player || player.paused || player.ended || player.error || player.readyState < 2)) return null;
+    return compact(cached, currentSrc);
   }
 
   function poll() {
     if (pending || document.hidden) return;
     try {
-      var item = current();
+      var detail = /^\/(?:video|note)\/(\d{1,24})\/?$/.exec(location.pathname);
+      var feed = /^\/(?:jingxuan\/?)?$/.test(location.pathname);
+      var modalId = feed && new URL(location.href).searchParams.get("modal_id");
+      if (!/^\d{1,24}$/.test(modalId)) modalId = "";
+      if (modalId !== confirmedModal) confirmedModal = "";
+      var recommended = location.pathname === "/" && !modalId && !captureAll;
+      if (!detail && !modalId && !recommended && !(feed && captureAll)) {
+        last = "";
+        return;
+      }
+      var item = current(detail && detail[1], modalId, recommended);
       if (!item) return;
       var message = {type: "current-work", activeId: item.aweme_id, item: item,
-        pageUrl: location.origin + location.pathname};
+        pageUrl: location.origin + location.pathname + (modalId ? "?modal_id=" + modalId : "")};
+      if (recommended) message.feed = "recommend";
       var serialized = JSON.stringify(message);
       // Stay beneath the bridge's 64 KiB byte limit; do not truncate arrays and
       // silently change the chosen quality or create an incomplete gallery.
@@ -316,10 +340,19 @@
   setInterval(poll, 1000);
   // A created bridge session alone does not prove injection succeeded. The
   // host suppresses unrelated preloads only after this script announces itself.
-  function ready() { pageApi.send({type: "page-ready"}).catch(function () {}); }
+  function ready() {
+    pageApi.send({type: "page-ready"}).then(function (reply) {
+      captureAll = !!(reply && reply.ok && reply.data && reply.data.captureAll === true);
+      if (captureAll) schedulePoll();
+    }).catch(function () {});
+  }
   setInterval(ready, 30000);
   ready();
   document.addEventListener("visibilitychange", schedulePoll);
+  document.addEventListener("transitionend", function (event) {
+    if (location.pathname === "/" && event.propertyName === "transform" &&
+        event.target.closest && event.target.closest(".recommend-slidelist")) schedulePoll();
+  }, true);
   ["play", "playing", "loadedmetadata", "loadeddata", "canplay"].forEach(function (name) { document.addEventListener(name, schedulePoll, true); });
   if (window.history) ["pushState", "replaceState"].forEach(function (name) {
     var original = window.history[name];
@@ -329,7 +362,7 @@
   function observe() {
     if (document.documentElement && typeof MutationObserver !== "undefined") {
       new MutationObserver(schedulePoll).observe(document.documentElement, {
-        subtree: true, childList: true, attributes: true, attributeFilter: ["data-e2e", "data-e2e-vid"]
+        subtree: true, childList: true, attributes: true, attributeFilter: ["data-e2e", "data-e2e-vid", "data-active"]
       });
     }
     schedulePoll();

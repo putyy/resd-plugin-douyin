@@ -3,7 +3,7 @@
   "name": "Douyin",
   "author": {
     "name": "putyy",
-    "url": "https://github.com/putyy/res-downloader-plugin-douyin"
+    "url": "https://github.com/putyy/resd-plugin-douyin"
   },
   "locales": {
     "zh-CN": {
@@ -343,11 +343,11 @@
         "x-locales": {
           "zh": {
             "name": "收录范围",
-            "description": "默认只收录当前浏览作品；全部接口作品会包含推荐和预加载内容。"
+            "description": "默认在精选中点开作品后收录，在推荐中自动收录当前播放的作品。选择“全部接口作品”也会收录预加载的内容。"
           },
           "en": {
             "name": "Capture scope",
-            "description": "Capture viewed works by default; all API works includes recommendations and preloads."
+            "description": "By default, Featured captures posts you open and Recommended captures the currently playing post. All API works also captures preloaded posts."
           }
         },
         "x-enumLabels": {

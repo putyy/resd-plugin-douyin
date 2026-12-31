@@ -6,7 +6,7 @@
       "url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=7390062",
       "host": "www.douyin.com",
       "path": "/aweme/v1/web/aweme/detail/",
-      "headers": {}
+      "headers": {"Referer": ["https://www.douyin.com/?recommend=1&modal_id=7390062"]}
     },
     "response": {
       "statusCode": 200,

@@ -77,12 +77,8 @@
     }
   ],
   "expected": {
-    "resourceCount": 3,
-    "resourceUrls": [
-      "https://v11-weba.douyinvod.com/example-7390060.mp4",
-      "https://v11-weba.douyinvod.com/example-7390061.mp4",
-      "https://v11-weba.douyinvod.com/example-7390062.mp4"
-    ],
+    "resourceCount": 0,
+    "resourceUrls": [],
     "decision": "continue"
   }
 }

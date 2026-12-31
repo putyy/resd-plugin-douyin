@@ -9,19 +9,22 @@ const work = id => ({awemeId: id, desc: '示例作品', authorInfo: {nickname: '
   video: {width: 1920, height: 1080, playAddr: [{src: `https://v11-weba.douyinvod.com/fixture-${id}.mp4`}],
     bitRateList: [{format: 'mp4', width: 1920, height: 1080, playAddr: [{src: `https://v11-weba.douyinvod.com/fixture-${id}.mp4`}], playerAccessKey: 'must-not-leave-page'}]}});
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function harness({url = 'https://www.douyin.com/jingxuan?modal_id=7390030', render, item, activeId = null, hidden = false, send, fetch: fetchImpl} = {}) {
+function harness({render, item, activeId = null, url = 'https://www.douyin.com/jingxuan?modal_id=' + (activeId || '7390030'), hidden = false, send, fetch: fetchImpl} = {}) {
   const messages = [], intervals = [], elements = {}, timers = [], listeners = {};
   let mutation, cards;
-  function player(item, id, {visible = true, playing = true} = {}) {
-    const video = {paused: !playing, readyState: 0, currentSrc: '', error: null};
+  function player(item, id, {visible = true, playing = true, readyState = 0, top = visible ? 0 : -800} = {}) {
+    const video = {paused: !playing, readyState, currentSrc: '', error: null};
     return {__reactFiber$fixture: {memoizedProps: {item}, return: null}, getAttribute() { return id; },
-      getBoundingClientRect() { return {width: 1080, height: 800, top: visible ? 0 : -800, bottom: visible ? 800 : 0}; },
+      getBoundingClientRect() { return {width: 1080, height: 800, top, bottom: top + 800}; },
       querySelector() { return video; }};
   }
   if (item) elements.player = player(item, activeId);
   const document = {hidden, documentElement: {}, addEventListener(name, fn) { listeners[name] = fn; },
     getElementById() { return render ? {textContent: encodeURIComponent(JSON.stringify(render))} : null; },
-    querySelectorAll() { return cards || (activeId && elements.player ? [elements.player] : []); },
+    querySelectorAll(selector) {
+      if (selector === '.recommend-slidelist[data-active="true"] [data-e2e="feed-active-video"]' && !this.recommended) return [];
+      return cards || (activeId && elements.player ? [elements.player] : []);
+    },
     querySelector(selector) { return selector.includes('feed-active-video') ? (activeId && elements.player) || null : elements.player || null; }};
   class XHR {
     constructor() { this.handlers = []; }
@@ -43,7 +46,7 @@ function harness({url = 'https://www.douyin.com/jingxuan?modal_id=7390030', rend
     setPlayer(values) { Object.assign(elements.player.querySelector(), values); },
     flushEvents() { timers.splice(0).forEach(fn => fn()); },
     mutate() { mutation(); },
-    event(name) { listeners[name](); },
+    event(name, values) { listeners[name](values); },
     setCards(values) { cards = values.map(v => player(v.item, v.item.awemeId, v)); },
     alternate(previous, next) { elements.player.__reactFiber$fixture = {memoizedProps: {item: previous}, alternate: {memoizedProps: {item: next}}}; },
     switchTo(next) { activeId = next.awemeId; elements.player = player(next, activeId); }};
@@ -62,8 +65,72 @@ test('jingxuan SSR current work is captured once without forwarding account obje
   assert.equal(result.resources[0].tracks[0].url, 'https://v11-weba.douyinvod.com/fixture-7390030.mp4');
 });
 
-test('recommend scroll emits the active item, not originAwemeInfo or preloads', async () => {
-  const h = harness({url: 'https://www.douyin.com/?recommend=1', item: work('7390031'), activeId: '7390031'});
+test('featured lists stay quiet until opened and after closing', async () => {
+  for (const path of ['/jingxuan', '/jingxuan/?modal_id=invalid']) {
+    const h = harness({url: 'https://www.douyin.com' + path, item: work('7390031'), activeId: '7390031'});
+    const ids = () => h.messages.filter(m => m.type === 'current-work').map(m => m.activeId);
+    const xhr = new h.sandbox.XMLHttpRequest();
+    assert.equal(xhr.open('GET', '/aweme/v1/web/tab/feed/'), 'original-open-result');
+    xhr.respond({aweme_list: [work('7390032'), work('7390033')]});
+    h.event('playing'); h.flushEvents(); h.poll(); await settle();
+    assert.deepEqual(ids(), []);
+
+    // The previous list player stays mounted while the chosen card opens.
+    h.sandbox.location.searchParams.set('modal_id', '7390032');
+    h.event('popstate'); h.flushEvents(); await settle();
+    assert.deepEqual(ids(), ['7390032']);
+    h.switchTo(work('7390032')); h.poll(); await settle();
+    h.switchTo(work('7390033')); h.poll(); await settle();
+    assert.deepEqual(ids(), ['7390032', '7390033']);
+
+    h.sandbox.location.searchParams.delete('modal_id');
+    h.switchTo(work('7390034')); h.event('popstate'); h.flushEvents(); h.poll(); await settle();
+    assert.deepEqual(ids(), ['7390032', '7390033']);
+    h.sandbox.location.searchParams.set('modal_id', '7390032');
+    h.poll(); await settle();
+    assert.deepEqual(ids(), ['7390032', '7390033', '7390032']);
+  }
+});
+
+test('recommendations follow the playing slide without a click or URL change', async () => {
+  for (const path of ['/', '/?recommend=1&from_nav=1']) {
+    const h = harness({url: 'https://www.douyin.com' + path, item: work('7390031'), activeId: '7390031'});
+    const ids = () => h.messages.filter(m => m.type === 'current-work').map(m => m.activeId);
+    const update = async () => { h.mutate(); h.flushEvents(); await settle(); };
+    const xhr = new h.sandbox.XMLHttpRequest();
+    xhr.open('GET', '/aweme/v1/web/tab/feed/');
+    xhr.respond({aweme_list: [work('7390032'), work('7390033')]});
+    h.setPlayer({readyState: 4}); await update();
+    assert.deepEqual(ids(), []); // no active recommendation list
+    h.sandbox.document.recommended = true;
+    h.setPlayer({paused: true}); await update();
+    h.setPlayer({paused: false, readyState: 1}); await update();
+    assert.deepEqual(ids(), []);
+    h.setPlayer({readyState: 3}); h.event('playing'); await update();
+    assert.deepEqual(ids(), ['7390031']);
+    assert.equal(latestResource(h).resource.groupKey, 'douyin:7390031:video');
+
+    // Both videos can be mounted and playing while a slide moves into view.
+    h.setCards([{item: work('7390032'), top: 610, readyState: 4}, {item: work('7390031'), top: -190, readyState: 3}]);
+    await update();
+    assert.deepEqual(ids(), ['7390031']);
+    h.setCards([{item: work('7390031'), top: -700, readyState: 3}, {item: work('7390032'), top: 100, readyState: 4}]);
+    h.event('transitionend', {propertyName: 'transform', target: {closest: () => ({})}});
+    h.flushEvents(); await settle();
+    h.poll(); await settle();
+    assert.deepEqual(ids(), ['7390031', '7390032']);
+    assert.equal(latestResource(h).resource.groupKey, 'douyin:7390032:video');
+    h.sandbox.document.hidden = true;
+    h.setCards([{item: work('7390033'), readyState: 4}]); await update();
+    h.sandbox.document.hidden = false;
+    h.sandbox.location.pathname = '/jingxuan'; h.event('popstate'); await update();
+    assert.deepEqual(ids(), ['7390031', '7390032']);
+  }
+});
+
+test('all mode still follows list playback after the bridge confirms the setting', async () => {
+  const h = harness({url: 'https://www.douyin.com/?recommend=1', item: work('7390031'), activeId: '7390031',
+    send: () => Promise.resolve({ok: true, data: {captureAll: true, accepted: true}})});
   await settle();
   const xhr = new h.sandbox.XMLHttpRequest();
   assert.equal(xhr.open('GET', '/aweme/v1/web/tab/feed/'), 'original-open-result');
@@ -83,7 +150,7 @@ test('direct video can resolve the matching API response without active feed DOM
 });
 
 test('background pages, no active work and unrelated API responses do not emit works', async () => {
-  const h = harness({url: 'https://www.douyin.com/?recommend=1', hidden: true, activeId: '7390035', item: work('7390035')});
+  const h = harness({hidden: true, activeId: '7390035', item: work('7390035')});
   await settle();
   assert.equal(h.messages.filter(m => m.type === 'current-work').length, 0);
   const fresh = harness({url: 'https://www.douyin.com/?recommend=1'});
@@ -97,7 +164,7 @@ test('page compaction preserves DASH format and audio URL for host muxing', asyn
   item.video.playAddr = [];
   item.video.bitRateList[0].format = 'dash';
   item.video.bitRateAudioList = [{mediaType: 'audio', bitrate: 128000, size: 500, urlList: [{src: 'https://v26-web.douyinvod.com/example-audio.m4a'}]}];
-  const h = harness({url: 'https://www.douyin.com/?recommend=1', activeId: item.awemeId, item});
+  const h = harness({activeId: item.awemeId, item});
   await settle();
   const host = vm.createContext({}); vm.runInContext(hostScript, host);
   const result = host.onPageMessage(h.messages.find(m => m.type === 'current-work'), {scriptId: 'current-work', origin: 'https://www.douyin.com', pageUrl: h.sandbox.location.href}, {});
@@ -111,7 +178,7 @@ test('many quality alternatives fit the bridge and retain the best complete MP4'
   item.video.bitRateList = Array.from({length: 64}, (_, i) => ({format: i % 2 ? 'dash' : 'mp4',
     width: 640 + i * 10, height: 360 + i * 10,
     playAddr: [{src: `https://v11-weba.douyinvod.com/variant-${i}.mp4?fixture=${'a'.repeat(1000)}`}]}));
-  const h = harness({url: 'https://www.douyin.com/?recommend=1', activeId: item.awemeId, item});
+  const h = harness({activeId: item.awemeId, item});
   await settle();
   const message = h.messages.find(m => m.type === 'current-work');
   assert.ok(message);
@@ -163,14 +230,15 @@ test('a DOM transition publishes the new card without another scroll or interval
 });
 
 test('old mounted active card and stale route cannot override the visible playing card', async () => {
-  const h = harness({url: 'https://www.douyin.com/jingxuan?modal_id=7390050'});
+  const h = harness({item: work('7390050'), activeId: '7390050'});
+  await settle();
   h.setCards([{item: work('7390050'), visible: false, playing: false}, {item: work('7390051'), visible: true, playing: true}]);
   h.event('playing'); h.flushEvents(); await settle();
-  assert.equal(h.messages.find(m => m.type === 'current-work').activeId, '7390051');
+  assert.equal(h.messages.filter(m => m.type === 'current-work').at(-1).activeId, '7390051');
 });
 
 test('matching data in the alternate React branch is available on the first transition', async () => {
-  const h = harness({url: 'https://www.douyin.com/?recommend=1', item: work('7390050'), activeId: '7390050'});
+  const h = harness({url: 'https://www.douyin.com/?recommend=1&modal_id=7390050', item: work('7390050'), activeId: '7390050'});
   await settle();
   h.switchTo(work('7390051')); h.alternate(work('7390050'), work('7390051'));
   h.mutate(); h.flushEvents(); await settle();
@@ -179,7 +247,7 @@ test('matching data in the alternate React branch is available on the first tran
 
 test('a switch during an in-flight message sends the newest work as soon as it settles', async () => {
   let release;
-  const h = harness({url: 'https://www.douyin.com/?recommend=1', item: work('7390050'), activeId: '7390050',
+  const h = harness({url: 'https://www.douyin.com/?recommend=1&modal_id=7390050', item: work('7390050'), activeId: '7390050',
     send(message) {
       if (message.activeId === '7390050') return new Promise(resolve => { release = resolve; });
       return Promise.resolve({ok: true, data: {accepted: true}});
@@ -375,5 +443,8 @@ test('observed DASH retains both complete URLs and cannot flip published mux mod
   assert.equal(plan.pipeline[0].executor, 'builtin.media.mux');
   observeXHR(h, primeActual.replace('fixture-low', 'fixture-high')); await settle();
   assert.equal(latestResource(h).resource.metadata['douyin.separateAV'], true);
-  assert.equal(latestResource(h).resource.capabilities.includes('preview'), false);
+  const {resource} = latestResource(h);
+  assert.ok(resource.capabilities.includes('preview'));
+  assert.equal(resource.preview.trackId, 'video');
+  assert.equal(resource.preview.audioTrackId, 'audio');
 });
